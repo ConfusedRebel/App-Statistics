@@ -1,12 +1,15 @@
 """Interfaz visual para resolver ejercicios de estadística aplicada."""
 
+import json
 from math import isfinite
 from typing import Any
 
 from textual import on
 from textual.app import App, ComposeResult
-from textual.containers import Horizontal, ScrollableContainer, Vertical
+from textual.containers import Container, Horizontal, ScrollableContainer, Vertical
+from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Header, Input, Label, Select, Static
+from textual.widgets import TextArea
 
 from estadistica.auxiliares import ecuacion_garcia, factor_correccion
 from estadistica.contrastes import intervalo_varianza
@@ -20,6 +23,298 @@ from estadistica.muestras import muestra
 from estadistica.potencia import calculo_beta
 
 from .catalogo import capabilities_for, catalog
+
+
+class ListDataModal(ModalScreen[list[dict[str, Any]] | None]):
+    """Dialog for entering raw observations as JSON or value/frequency pairs."""
+
+    CSS = """
+    ListDataModal {
+        align: center middle;
+        background: $background 80%;
+    }
+
+    #list-data-dialog {
+        width: 76;
+        max-width: 92%;
+        height: auto;
+        max-height: 90%;
+        padding: 1 2;
+        background: $surface;
+        border: round $accent;
+    }
+
+    #list-data-dialog .section-help {
+        height: auto;
+        margin: 0 0 1 0;
+        color: $text-muted;
+    }
+
+    #list-format {
+        width: 1fr;
+        margin-bottom: 1;
+    }
+
+    #list-json {
+        height: 10;
+        margin-bottom: 1;
+    }
+
+    #pair-fields {
+        height: auto;
+        margin-bottom: 1;
+    }
+
+    #pair-fields Label {
+        height: auto;
+        margin-bottom: 1;
+        color: $text-muted;
+    }
+
+    #pair-inputs {
+        height: 3;
+    }
+
+    #pair-inputs Input {
+        width: 1fr;
+        margin-right: 1;
+    }
+
+    #pair-inputs Input:last-of-type {
+        margin-right: 0;
+    }
+
+    #add-pair {
+        width: 1fr;
+        margin-top: 1;
+    }
+
+    #list-preview {
+        height: 7;
+        min-height: 4;
+        margin-bottom: 1;
+        padding: 1;
+        overflow-y: auto;
+        border: round $panel-lighten-1;
+        background: $panel;
+    }
+
+    #list-error {
+        height: auto;
+        min-height: 1;
+        margin-bottom: 1;
+        color: $error;
+    }
+
+    #list-dialog-actions {
+        height: 3;
+        align: right middle;
+    }
+
+    #list-dialog-actions Button {
+        min-width: 14;
+        margin-left: 1;
+    }
+
+    .hidden {
+        display: none;
+    }
+    """
+
+    def __init__(self, entries: list[dict[str, Any]] | None = None) -> None:
+        super().__init__()
+        self._entries = [dict(entry) for entry in (entries or [])]
+
+    def compose(self) -> ComposeResult:
+        with Container(id="list-data-dialog"):
+            yield Label("Agregar datos en lista", classes="section-title")
+            yield Label(
+                "Elegí JSON o agregá pares de valor y frecuencia.",
+                classes="section-help",
+            )
+            yield Select(
+                [("JSON", "json"), ("Valor y frecuencia", "pairs")],
+                value="json",
+                allow_blank=False,
+                id="list-format",
+            )
+            yield Label(
+                'Ejemplo: [1, 2, 2, 3] o [{"valor": 2, "frecuencia": 2}]',
+                id="json-help",
+                classes="section-help",
+            )
+            yield TextArea(
+                self._json_text(),
+                language="json",
+                id="list-json",
+                placeholder="Pegá una lista JSON de números.",
+            )
+            with Vertical(id="pair-fields", classes="hidden"):
+                yield Label(
+                    "Agregá cada combinación de valor y frecuencia. "
+                    "La frecuencia debe ser un entero positivo."
+                )
+                with Horizontal(id="pair-inputs"):
+                    yield Input(placeholder="Valor", id="pair-value")
+                    yield Input(
+                        value="1",
+                        placeholder="Frecuencia",
+                        id="pair-frequency",
+                    )
+                yield Button("Agregar par", id="add-pair", variant="default")
+            yield Static(self._preview_text(), id="list-preview", markup=False)
+            yield Static("", id="list-error", markup=False)
+            with Horizontal(id="list-dialog-actions"):
+                yield Button("Cancelar", id="cancel-list-data")
+                yield Button(
+                    "Guardar lista",
+                    id="save-list-data",
+                    variant="primary",
+                )
+
+    @staticmethod
+    def _parse_number(value: Any) -> int | float | None:
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            number = float(value)
+        elif isinstance(value, str):
+            try:
+                number = float(value.strip().replace(",", "."))
+            except ValueError:
+                return None
+        else:
+            return None
+        if not isfinite(number):
+            return None
+        return int(number) if number.is_integer() else number
+
+    @classmethod
+    def _make_entry(cls, value: Any, frequency: Any = 1) -> dict[str, Any]:
+        parsed_value = cls._parse_number(value)
+        parsed_frequency = cls._parse_number(frequency)
+        if parsed_value is None:
+            raise ValueError("el valor debe ser un número")
+        if not isinstance(parsed_frequency, int) or parsed_frequency < 1:
+            raise ValueError("la frecuencia debe ser un entero positivo")
+        return {"valor": parsed_value, "frecuencia": parsed_frequency}
+
+    @classmethod
+    def _parse_json(cls, text: str) -> list[dict[str, Any]]:
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"JSON inválido: {error.msg}") from error
+
+        if isinstance(payload, dict):
+            if (
+                isinstance(payload.get("valor"), list)
+                and isinstance(payload.get("frecuencia"), list)
+            ):
+                values = payload["valor"]
+                frequencies = payload["frecuencia"]
+                if len(values) != len(frequencies):
+                    raise ValueError(
+                        "valor y frecuencia deben tener la misma cantidad de elementos"
+                    )
+                payload = [
+                    {"valor": value, "frecuencia": frequency}
+                    for value, frequency in zip(values, frequencies)
+                ]
+            else:
+                payload = payload.get("datos", payload.get("data"))
+
+        if not isinstance(payload, list) or not payload:
+            raise ValueError("la lista JSON debe contener al menos un número")
+
+        entries = []
+        for index, item in enumerate(payload, start=1):
+            if isinstance(item, dict):
+                missing = object()
+                value = item.get("valor", item.get("value", missing))
+                frequency = item.get(
+                    "frecuencia",
+                    item.get("frequency", 1),
+                )
+                if value is missing:
+                    raise ValueError(f"falta valor en el elemento {index}")
+            else:
+                value = item
+                frequency = 1
+            try:
+                entries.append(cls._make_entry(value, frequency))
+            except ValueError as error:
+                raise ValueError(f"elemento {index}: {error}") from error
+        return entries
+
+    def _json_text(self) -> str:
+        if not self._entries:
+            return ""
+        return json.dumps(self._entries, ensure_ascii=False, indent=2)
+
+    def _preview_text(self) -> str:
+        if not self._entries:
+            return "Todavía no hay datos agregados."
+        return "\n".join(
+            f"{entry['valor']}  ×  frecuencia {entry['frecuencia']}"
+            for entry in self._entries
+        )
+
+    def _set_error(self, message: str = "") -> None:
+        self.query_one("#list-error", Static).update(message)
+
+    def _update_mode(self) -> None:
+        mode = self.query_one("#list-format", Select).value
+        is_json = mode == "json"
+        self.query_one("#json-help", Label).set_class(not is_json, "hidden")
+        self.query_one("#list-json", TextArea).set_class(not is_json, "hidden")
+        self.query_one("#pair-fields", Vertical).set_class(is_json, "hidden")
+        self._set_error()
+
+    def _add_pair(self) -> None:
+        value_input = self.query_one("#pair-value", Input)
+        frequency_input = self.query_one("#pair-frequency", Input)
+        try:
+            entry = self._make_entry(value_input.value, frequency_input.value)
+        except ValueError as error:
+            self._set_error(str(error).capitalize() + ".")
+            return
+        self._entries.append(entry)
+        value_input.value = ""
+        frequency_input.value = "1"
+        self.query_one("#list-preview", Static).update(self._preview_text())
+        self._set_error()
+        value_input.focus()
+
+    def _save(self) -> None:
+        if self.query_one("#list-format", Select).value == "json":
+            try:
+                entries = self._parse_json(self.query_one("#list-json", TextArea).text)
+            except ValueError as error:
+                self._set_error(str(error).capitalize() + ".")
+                return
+        else:
+            entries = self._entries
+            if not entries:
+                self._set_error("Agregá al menos un par de valor y frecuencia.")
+                return
+        self.dismiss(entries)
+
+    def on_mount(self) -> None:
+        self._update_mode()
+
+    @on(Select.Changed)
+    def handle_format_changed(self) -> None:
+        self._update_mode()
+
+    @on(Button.Pressed)
+    def handle_button(self, event: Button.Pressed) -> None:
+        if event.button.id == "add-pair":
+            self._add_pair()
+        elif event.button.id == "cancel-list-data":
+            self.dismiss(None)
+        elif event.button.id == "save-list-data":
+            self._save()
 
 
 class CapabilityApp(App[None]):
@@ -230,6 +525,25 @@ class CapabilityApp(App[None]):
         margin-right: 0;
     }
 
+    #list-data-panel {
+        height: auto;
+        margin-top: 1;
+        padding-top: 1;
+        border-top: round $panel-lighten-1;
+    }
+
+    #list-data-preview {
+        height: 4;
+        padding: 0 1;
+        overflow-y: auto;
+        color: $text-muted;
+    }
+
+    #add-list-data {
+        width: 1fr;
+        margin-top: 1;
+    }
+
     #context {
         height: auto;
         margin-bottom: 1;
@@ -349,6 +663,7 @@ class CapabilityApp(App[None]):
             ("variables", "desvio_si"): False,
         }
         self._population_infinite = True
+        self._list_data: list[dict[str, Any]] = []
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -424,6 +739,23 @@ class CapabilityApp(App[None]):
                 with ScrollableContainer(id="hipotesis-scroll"):
                     for item in self._catalog["hipotesis"]:
                         yield self._input_row(item)
+                with Vertical(id="list-data-panel"):
+                    yield Label("Datos en lista", classes="section-title")
+                    yield Label(
+                        "Agregá observaciones como JSON o por valor y frecuencia.",
+                        classes="section-help",
+                    )
+                    yield Static(
+                        "Sin datos cargados.",
+                        id="list-data-preview",
+                        markup=False,
+                    )
+                    yield Button(
+                        "Agregar datos",
+                        id="add-list-data",
+                        variant="primary",
+                        tooltip="Carga una lista de observaciones.",
+                    )
         yield Footer()
 
     def _calculation_options(self) -> list[tuple[str, str]]:
@@ -1012,6 +1344,29 @@ class CapabilityApp(App[None]):
         equation_widget.update(equation)
         self.query_one("#results-text", Static).update("\n".join(detail))
 
+    @staticmethod
+    def _list_preview_text(entries: list[dict[str, Any]]) -> str:
+        if not entries:
+            return "Sin datos cargados."
+        return "\n".join(
+            f"{entry['valor']} × {entry['frecuencia']}"
+            for entry in entries
+        )
+
+    def _open_list_data(self) -> None:
+        self.push_screen(
+            ListDataModal(self._list_data),
+            self._list_data_saved,
+        )
+
+    def _list_data_saved(self, entries: list[dict[str, Any]] | None) -> None:
+        if entries is None:
+            return
+        self._list_data = entries
+        self.query_one("#list-data-preview", Static).update(
+            self._list_preview_text(entries)
+        )
+
     def _set_example(self) -> None:
         self._clear()
         for (group, name), value in self.EXAMPLES[self._selected_calculation].items():
@@ -1032,8 +1387,10 @@ class CapabilityApp(App[None]):
                 ).value = ""
         self._choice_values[("variables", "desvio_si")] = False
         self._population_infinite = True
+        self._list_data = []
         self.query_one("#input-variables-poblacion", Input).value = ""
         self._update_choice_styles()
+        self.query_one("#list-data-preview", Static).update("Sin datos cargados.")
         self._analyze()
 
     def on_mount(self) -> None:
@@ -1059,6 +1416,8 @@ class CapabilityApp(App[None]):
 
     @on(Select.Changed)
     def handle_calculation_changed(self, event: Select.Changed) -> None:
+        if event.select.id != "calculation-select":
+            return
         if not isinstance(event.value, str):
             return
         self._selected_calculation = event.value
@@ -1086,6 +1445,8 @@ class CapabilityApp(App[None]):
             self._set_example()
         elif event.button.id == "clear":
             self._clear()
+        elif event.button.id == "add-list-data":
+            self._open_list_data()
         elif event.button.id == "choice-variables-desvio_si-yes":
             self._choice_values[("variables", "desvio_si")] = True
             self._update_choice_styles()

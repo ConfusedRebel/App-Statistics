@@ -54,6 +54,10 @@ el formato de respuesta usado en la guía de problemas. Los valores se
 actualizan automáticamente al escribir. También se puede ejecutar cada modo
 por separado:
 
+En el panel inferior derecho, **Agregar datos** permite cargar una lista de
+observaciones como JSON (`[1, 2, 2, 3]` o pares `valor`/`frecuencia`) o agregar
+los pares manualmente.
+
     python -m api --api-only
     python -m api --tui-only
 
