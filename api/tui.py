@@ -58,8 +58,7 @@ class CapabilityApp(App[None]):
         "media": "ej. 65,5",
         "desvio": "ej. 1,2",
         "muestra": "ej. 12",
-        "poblacion": "0 = infinita",
-        "desvio_si": "sí / no",
+        "poblacion": "ej. 100",
         "error": "ej. 0,5",
         "grados_libertad": "ej. 11",
         "a": "ej. 1,96",
@@ -289,6 +288,25 @@ class CapabilityApp(App[None]):
         background: $error 20%;
     }
 
+    .choice-button {
+        width: 1fr;
+        margin-right: 1;
+    }
+
+    .choice-button:last-child {
+        margin-right: 0;
+    }
+
+    .choice-button.choice-selected {
+        text-style: bold;
+        background: $accent;
+        color: $text;
+    }
+
+    .population-infinite {
+        width: 10;
+    }
+
     Screen.-compact #body {
         layout: vertical;
         overflow-y: auto;
@@ -327,6 +345,10 @@ class CapabilityApp(App[None]):
         self._active_fields = self._fields_for(self._selected_calculation)
         self._current_fields = self._active_fields
         self._invalid_fields: set[tuple[str, str]] = set()
+        self._choice_values: dict[tuple[str, str], bool] = {
+            ("variables", "desvio_si"): False,
+        }
+        self._population_infinite = True
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -442,6 +464,42 @@ class CapabilityApp(App[None]):
         group = item["group"]
         label = Label(self.FIELD_LABELS.get(name, name), classes="input-label")
         label.tooltip = item["description"]
+        if (group, name) == ("variables", "desvio_si"):
+            return Horizontal(
+                label,
+                Button(
+                    "Sí",
+                    id="choice-variables-desvio_si-yes",
+                    classes="choice-button",
+                    tooltip="El desvío poblacional es conocido.",
+                ),
+                Button(
+                    "No",
+                    id="choice-variables-desvio_si-no",
+                    classes="choice-button choice-selected",
+                    tooltip="El desvío poblacional se estima con la muestra.",
+                ),
+                id=f"row-{group}-{name}",
+                classes="input-row",
+            )
+        if (group, name) == ("variables", "poblacion"):
+            return Horizontal(
+                label,
+                Button(
+                    "Infinita",
+                    id="choice-variables-poblacion-infinite",
+                    classes="choice-button population-infinite choice-selected",
+                    tooltip="Usar la aproximación de población infinita.",
+                ),
+                Input(
+                    placeholder=self.FIELD_PLACEHOLDERS.get(name, item["type"]),
+                    id=f"input-{group}-{name}",
+                    classes="value-input",
+                    tooltip="Ingresá un tamaño poblacional positivo.",
+                ),
+                id=f"row-{group}-{name}",
+                classes="input-row",
+            )
         return Horizontal(
             label,
             Input(
@@ -453,6 +511,43 @@ class CapabilityApp(App[None]):
             id=f"row-{group}-{name}",
             classes="input-row",
         )
+
+    @staticmethod
+    def _is_choice_field(group: str, name: str) -> bool:
+        return (group, name) == ("variables", "desvio_si")
+
+    @staticmethod
+    def _is_population_field(group: str, name: str) -> bool:
+        return (group, name) == ("variables", "poblacion")
+
+    def _update_choice_styles(self) -> None:
+        yes_button = self.query_one("#choice-variables-desvio_si-yes", Button)
+        no_button = self.query_one("#choice-variables-desvio_si-no", Button)
+        known = self._choice_values[("variables", "desvio_si")]
+        yes_button.set_class(known, "choice-selected")
+        no_button.set_class(not known, "choice-selected")
+
+        population_button = self.query_one(
+            "#choice-variables-poblacion-infinite",
+            Button,
+        )
+        population_button.set_class(
+            self._population_infinite,
+            "choice-selected",
+        )
+
+    def _set_field_value(self, group: str, name: str, raw: Any) -> None:
+        if self._is_choice_field(group, name):
+            value = self._parse_value(str(raw), "boolean")
+            self._choice_values[(group, name)] = value is True
+            return
+        if self._is_population_field(group, name):
+            value = self._parse_value(str(raw), "integer")
+            self._population_infinite = value == 0
+            input_widget = self.query_one(f"#input-{group}-{name}", Input)
+            input_widget.value = "" if self._population_infinite else str(raw)
+            return
+        self.query_one(f"#input-{group}-{name}", Input).value = str(raw)
 
     @staticmethod
     def _parse_value(raw: str, expected_type: str = "text") -> Any:
@@ -483,16 +578,32 @@ class CapabilityApp(App[None]):
         values = {}
         for item in self._catalog[group]:
             name = item["name"]
-            input_widget = self.query_one(f"#input-{group}-{name}", Input)
+            input_widget = None
+            if not self._is_choice_field(group, name):
+                input_widget = self.query_one(f"#input-{group}-{name}", Input)
             row = self.query_one(f"#row-{group}-{name}", Horizontal)
-            for state in ("field-ready", "field-missing", "field-invalid"):
-                input_widget.remove_class(state)
+            if input_widget is not None:
+                for state in ("field-ready", "field-missing", "field-invalid"):
+                    input_widget.remove_class(state)
             row.set_class(name in self._current_fields[group], "field-relevant")
             row.set_class(name not in self._current_fields[group], "field-idle")
             if name not in self._current_fields[group]:
                 continue
+            if self._is_choice_field(group, name):
+                values[name] = self._choice_values[(group, name)]
+                continue
+            if self._is_population_field(group, name) and self._population_infinite:
+                values[name] = 0
+                input_widget.add_class("field-ready")
+                continue
             raw = input_widget.value.strip()
             value = self._parse_value(raw, item["type"])
+            if (
+                self._is_population_field(group, name)
+                and value is not None
+                and value <= 0
+            ):
+                value = None
             if raw and value is None:
                 self._invalid_fields.add((group, name))
                 input_widget.add_class("field-invalid")
@@ -836,7 +947,7 @@ class CapabilityApp(App[None]):
             solution = (
                 "RESULTADO\nDatos incompletos\n\n"
                 f"Revisá: {invalid_labels}\n"
-                "Usá números y sí/no en los campos marcados."
+                "Usá números válidos en los campos marcados."
             )
             solution_widget.set_class(True, "invalid")
             detail = [
@@ -902,23 +1013,27 @@ class CapabilityApp(App[None]):
         self.query_one("#results-text", Static).update("\n".join(detail))
 
     def _set_example(self) -> None:
-        for group in ("variables", "hipotesis"):
-            for item in self._catalog[group]:
-                self.query_one(
-                    f"#input-{group}-{item['name']}",
-                    Input,
-                ).value = ""
+        self._clear()
         for (group, name), value in self.EXAMPLES[self._selected_calculation].items():
-            self.query_one(f"#input-{group}-{name}", Input).value = value
+            self._set_field_value(group, name, value)
+        self._update_choice_styles()
         self._analyze()
 
     def _clear(self) -> None:
         for group in ("variables", "hipotesis"):
             for item in self._catalog[group]:
+                if self._is_choice_field(group, item["name"]):
+                    continue
+                if self._is_population_field(group, item["name"]):
+                    continue
                 self.query_one(
                     f"#input-{group}-{item['name']}",
                     Input,
                 ).value = ""
+        self._choice_values[("variables", "desvio_si")] = False
+        self._population_infinite = True
+        self.query_one("#input-variables-poblacion", Input).value = ""
+        self._update_choice_styles()
         self._analyze()
 
     def on_mount(self) -> None:
@@ -930,6 +1045,12 @@ class CapabilityApp(App[None]):
         for group in ("variables", "hipotesis"):
             for item in self._catalog[group]:
                 if item["name"] in self._active_fields[group]:
+                    if self._is_choice_field(group, item["name"]):
+                        self.query_one(
+                            "#choice-variables-desvio_si-no",
+                            Button,
+                        ).focus()
+                        return
                     self.query_one(
                         f"#input-{group}-{item['name']}",
                         Input,
@@ -947,7 +1068,13 @@ class CapabilityApp(App[None]):
         self._focus_first_active_input()
 
     @on(Input.Changed)
-    def handle_input_changed(self) -> None:
+    def handle_input_changed(self, event: Input.Changed) -> None:
+        if (
+            event.input.id == "input-variables-poblacion"
+            and event.value.strip()
+        ):
+            self._population_infinite = False
+            self._update_choice_styles()
         self._analyze()
 
     def action_clear(self) -> None:
@@ -959,3 +1086,16 @@ class CapabilityApp(App[None]):
             self._set_example()
         elif event.button.id == "clear":
             self._clear()
+        elif event.button.id == "choice-variables-desvio_si-yes":
+            self._choice_values[("variables", "desvio_si")] = True
+            self._update_choice_styles()
+            self._analyze()
+        elif event.button.id == "choice-variables-desvio_si-no":
+            self._choice_values[("variables", "desvio_si")] = False
+            self._update_choice_styles()
+            self._analyze()
+        elif event.button.id == "choice-variables-poblacion-infinite":
+            self._population_infinite = True
+            self.query_one("#input-variables-poblacion", Input).value = ""
+            self._update_choice_styles()
+            self._analyze()
