@@ -4,10 +4,41 @@ Funciones de apoyo para ejercicios de estimación, tamaño de muestra,
 potencia y contrastes. El código reutilizable está en estadistica/; los
 programas ejecutables y ejemplos están separados en scripts/ y ejemplos/.
 
+## Instalación
+
+Requisitos:
+
+- Python 3.10 o superior.
+- Conexión a Internet para descargar las dependencias.
+
+Desde la raíz del repositorio, ejecutá el instalador según tu sistema:
+
+### Windows
+
+En PowerShell o en el símbolo del sistema:
+
+    py scripts/install.py
+
+### macOS y Linux
+
+    python3 scripts/install.py
+
+El instalador crea el entorno virtual `.venv`, instala NumPy, SciPy y
+Textual, y verifica que la aplicación pueda iniciarse. Después, activá el
+entorno:
+
+    # Windows PowerShell
+    .\.venv\Scripts\Activate.ps1
+
+    # Windows CMD
+    .venv\Scripts\activate.bat
+
+    # macOS y Linux
+    source .venv/bin/activate
+
 ## Uso
 
-Activá el entorno virtual existente o instalá las dependencias de SciPy y
-NumPy. Desde la raíz del repositorio:
+Con el entorno virtual activado, ejecutá desde la raíz del repositorio:
 
     python -m ejemplos.final
     python -m ejemplos.ejercicios
@@ -34,9 +65,6 @@ consola.
 ## API y TUI
 
 La API y la interfaz visual comparten el mismo catálogo de variables.
-Instalá las dependencias si todavía no están disponibles:
-
-    python -m pip install -r requirements.txt
 
 Desde la raíz, el comando principal abre la TUI y deja la API HTTP activa en
 segundo plano:
